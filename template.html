@@ -36,6 +36,9 @@ main{height:calc(100dvh - 68px);align-items:stretch;gap:0}nav{padding:20px 10px 
 #profile{display:block;max-width:100%;max-height:49vh;margin:auto;cursor:crosshair}
 #stage{container-type:inline-size}
 @container(max-width:680px){#orbit{bottom:72px;left:auto;right:12px;transform:none}#stage:has(#orbit:not([hidden])) .lower{max-width:45%}}
+#liveStrip{padding:14px 18px;gap:6px}#liveStrip meter{width:min(14vw,145px);vertical-align:middle}#liveStrip h3{max-width:65%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#liveStrip .row{flex-wrap:wrap}.route{padding:12px;background:#f4f2ff;border-radius:11px;gap:7px;overflow-wrap:anywhere}.route h4 svg{vertical-align:middle;color:var(--p)}
+#voiceSelect{font-weight:600}#liveVoice{width:100%}#original{white-space:nowrap}
 </style></head><body>
 <header><div class="brand"><svg viewBox="0 0 38 38" fill="none"><rect width="38" height="38" rx="12" fill="#6d4ceb"/><path d="M8 16v6m5.5-11v16M19 7v24m5.5-19v14M30 16v6" stroke="white" stroke-width="3.1" stroke-linecap="round"/></svg>EchoTwin</div><div class="vline"></div>
 <button id="project" class="quiet" title="Rename character"></button><div class="grow"></div><span id="status"></span><button id="save">[save]<span>Save</span></button><button id="export" class="primary">[download]Export twin</button></header>
@@ -48,9 +51,15 @@ main{height:calc(100dvh - 68px);align-items:stretch;gap:0}nav{padding:20px 10px 
 <div class="zoom glass float"><button id="minus" title="Zoom out">[minus]</button><span id="percent">100%</span><button id="plus" title="Zoom in">[plus]</button><button id="reset" title="Center view">[focus]</button></div>
 <div id="cameraMini" hidden></div>
 <div id="loading">[loader-circle]<span id="loadText">Preparing your studio…</span><button id="cancel" hidden>Cancel</button></div></section>
+<section class="card stack" id="liveStrip" hidden>
+ <div class="between"><h3>Live · <span id="liveName"></span></h3><label class="row"><input type="checkbox" id="hearLive" checked>Hear output</label></div>
+ <div class="row"><label>Mic <meter id="levelIn" min="0" max="1"></meter></label><label>Converted <meter id="levelOut" min="0" max="1"></meter></label></div>
+ <p id="streamRate"></p><p id="streamNote"></p>
+ <div class="row"><button id="keepLive" class="primary">Stop &amp; keep</button><button id="dropLive">Discard</button></div>
+</section>
 <section id="speech" class="card"><div class="between"><h3 id="scriptTitle">[text-align-start]Speech</h3><div class="row"><button id="mic" class="quiet sm" title="Record your speech">[mic]Record</button><button id="audio" class="quiet sm" title="Use an audio file">[audio-lines]Upload audio</button></div></div>
 <textarea id="line" rows="2" spellcheck="true" placeholder="Type something for your avatar to say…" aria-label="Speech text" maxlength="3000"></textarea>
-<div id="audioLine" class="row" hidden><span class="grow cut" id="audioFile"></span><button class="sm" id="textMode">[x]Use text</button></div>
+<div id="audioLine" class="row" hidden><span class="grow cut" id="audioFile"></span><button class="sm" id="original" hidden>Original</button><button class="sm" id="textMode">[x]Use text</button></div>
 <div class="row foot"><button id="say" class="primary">[play]Speak</button><div id="transport" class="row" hidden><canvas id="wave" title="Seek through speech"></canvas><small id="clock"></small></div><span id="counter" class="grow muted"></span><button id="halt" class="icon quiet" title="Stop" hidden>[square]</button><button id="wav" class="icon quiet" title="Download WAV">[download]</button></div></section>
 </div><aside id="panel"></aside></div></main>
 <dialog id="modal"></dialog><div id="toast" hidden role="status"></div>

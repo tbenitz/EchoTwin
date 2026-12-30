@@ -56,6 +56,7 @@ for (const file of ['tracking/LICENSE','models/LICENSE','models/LICENSE.md']) {
   assets.credits += file+'\n'+read(file)+'\n'
 }
 const studio = esbuild.buildSync({
+  loader:{'.worklet':'text'},
   stdin: {contents: read('main.js')+'\n'+read('boot.js'), resolveDir: __dirname, loader: 'js'},
   write: false, bundle: true, minify: true, format: 'iife', target: 'chrome120'
 }).outputFiles[0].text
@@ -125,7 +126,8 @@ html = html.replace('{{assets}}</script>', '</script>\n'+dataTags)
   .replace('<script>{{voice}}</script>', '')
   .replace('<script>{{app}}</script>', studioTags)
 if (/{{\w+}}/.test(html)) throw new Error('Unresolved template placeholder')
-fs.writeFileSync('index.html',html)
+// Version the changed entry points so Pages can keep the large, unchanged data chunks cached.
+fs.writeFileSync('index.html',html.replace(/src="(runtime\/(?:catalog|studio)\.js)"/g,'src="$1?v=voice3"'))
 console.log('Built index.html and runtime assets')
 
 if (process.argv.includes('--offline')) {

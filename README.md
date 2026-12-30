@@ -26,6 +26,14 @@ This is a fitted, photo-textured model. The skull, neck, ears, teeth, tongue and
 
 Eight English voices, face tracking, image segmentation and the sample avatar are included. **Voice → Clone** uses the [Resonance Live](https://github.com/tbenitz/MegaTTS-Voice-Cloning) engine. Use an authorized recording, record a new sample, or import an existing Resonance profile. Try a quick profile first, then compare it to a trained profile. Compact and Studio offer different trade-offs in conversion time and quality.
 
+### Which voice do I hear?
+
+Choose **Voice → Output voice**. Your custom profiles appear first. Selecting a built-in text voice replaces the current output. The app tries to restore the last selected local profile in this browser. Opening a saved twin restores its bundled voice.
+
+- **Live microphone**. Choose a clone or Resonance profile and press **Start live conversion** in Voice or Perform. Wear headphones. **Hear output** controls monitoring, and **Stop & keep** puts the converted take in the player for playback, video or WAV export. The model works on 160 ms blocks. There is additional delay for processing, buffering and playback. Compare the processing time with 160 ms and watch the queue. If the queue gets too long, the app stops recording and finishes the captured speech. Try **Record & change voice** when live inference cannot keep up.
+- **Uploaded or recorded speech**. Select a profile and upload audio or use Record. Conversion runs automatically. **Original** plays the unconverted recording for comparison. After changing the target, press **Convert & play**. The microphone and file paths send speech directly to MeanVC2. Neither invokes a text reader.
+- **Typed text**. KittenTTS Nano supplies the reading and articulation. MeanVC2 converts it to the selected target. Reader audio is not mixed into the output, but some cadence, pronunciation and pitch can remain. **Voice → Tuning → Text reader** controls the first stage. Auto estimates a reader from the pitch of the first recording for newly created profiles when possible. Imported profiles without pitch information default to a midrange reader. Changing this setting leaves the output speaker selected. This build does not use Pocket TTS.
+
 The first clone needs a speaker encoder of about 387 MB. Compact conversion uses about 74 MB of model files. Studio uses about 184 MB. These downloads require an internet connection unless you import the matching model packs in **Settings → Manage model files**. The app tries to cache installed models in browser storage. Optional conversation mode sends chat text to the endpoint you configure. Face fitting, recording, profile creation and speech conversion run locally.
 
 - **Save** stores the twin in this browser. Moving the app, changing site or clearing browser data may make local saves unavailable.
@@ -37,3 +45,7 @@ The first clone needs a speaker encoder of about 387 MB. Compact conversion uses
 The prebuilt app is in **index.html** and **runtime/**. It needs no installation or server. To edit the source, use Node with `npm ci` followed by `npm run build`. The optional command `npm run offline` also creates a standalone **dist/EchoTwin.html** for transfer. The numbered voice and tracker scripts are prepackaged dependencies. Keep them in their current order.
 
 The face rig uses Three.js, MediaPipe Face Landmarker and Google’s multiclass selfie segmentation model. Speech includes KittenTTS Nano, phonemizer.js with eSpeak NG, ONNX Runtime Web and the Resonance Live adaptation of MeanVC2. See **Settings → Credits & licenses** for attribution and license texts. The example photos depict a fictional character.
+
+### Live conversion implementation
+
+The files in **live/** adapt the [Resonance Live streaming pipeline](https://github.com/tbenitz/MegaTTS-Voice-Cloning/tree/1b13921/src) for local files. AudioWorklet handles microphone blocks and buffered output. A persistent model worker applies the selected speaker embedding and optional trained adapter. On compatible devices another worker encodes incoming blocks concurrently. Both modes share the same Compact model files. The packaged bridge exposes only compressed worker resources, WASM and the verified graph set to the live module. When updating the prebuilt voice runtime, also check the worker entry point in **live/inference.worklet**.

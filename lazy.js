@@ -12,7 +12,7 @@ function installRuntimes(sources, triangles) {
         for (const src of sources[key]) {
           await new Promise((resolve, reject) => {
             const tag = document.createElement('script')
-            tag.src = src
+            tag.src = src.endsWith("voice/17.js") ? src + "?v=voice3" : src
             tag.onload = () => { tag.remove(); resolve() }
             tag.onerror = () => {
               tag.remove()
@@ -32,7 +32,7 @@ function installRuntimes(sources, triangles) {
   // Inference always uses the complete runtime. The lightweight voice bridge
   // has the same profiles, model installer, credits and profile validation.
   const catalog = window.EchoVoice
-  for (const key of ['speak','convert','createProfile']) {
+  for (const key of ['speak','convert','createProfile','streamAssets']) {
     catalog[key] = async (...args) => {
       const options = args[1] || {}
       options.progress?.('Loading voice engine…')

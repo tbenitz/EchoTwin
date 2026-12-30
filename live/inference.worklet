@@ -1,0 +1,29 @@
+// Shared EchoTwin worker scope from the bundled Resonance Live revision.
+// Keep the same model instance, speaker projection and attention state for a take.
+let liveModel, liveStrength
+self.onmessage=async ({data:d})=>{
+ try{
+  if(d.task==='start'||d.task==='encoder'){
+   self.ort=Un
+   n0.logLevel='error'
+   n0.wasm.numThreads=1
+   n0.wasm.wasmBinary=await Ma(d.wasm)
+   if(d.task==='encoder'){
+    liveModel=new N1()
+    await liveModel.init({graphs:d.graphs,encoderOnly:true})
+    self.postMessage({result:true});return
+   }
+   if(!d.profile?.embedding)throw Error('Select a conversion profile.')
+   liveModel=await h8(d)
+   liveStrength=(d.profile.strength??100)/100
+   self.postMessage({result:{provider:liveModel.status?.provider||'WASM SIMD'}})
+  }else if(d.task==='encode'){
+   if(d.reset)liveModel.reset()
+   const features=await liveModel.encode(d.pcm)
+   self.postMessage({result:features},[features.buffer])
+  }else{
+   const out=await liveModel.convert(d.pcm,{stream:true,encoded:d.encoded,reset:d.reset,steps:d.steps,strength:liveStrength})
+   self.postMessage({result:{...out,provider:liveModel.status?.provider}},[out.pcm.buffer])
+  }
+ }catch(e){self.postMessage({error:e.message||String(e)})}
+}

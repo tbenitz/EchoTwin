@@ -1,3 +1,5 @@
+import {startStream} from './live/stream.js'
+import {voicePitch} from './live/pitch.js'
 import * as T from 'three'
 import {Portrait} from './portrait2.js'
 import {buildHead,pixels,cv,encodeCanvas} from './multi/bake.js'
@@ -12,10 +14,105 @@ const $=id=>document.getElementById(id),Q=s=>document.querySelector(s),A=JSON.pa
 $('assets').remove()
 const blob=(k,type="image/png")=>new Blob([Uint8Array.fromBase64?Uint8Array.fromBase64(A[k]):Uint8Array.from(atob(A[k]),c=>c.charCodeAt(0))],{type})
 const startLine='Hi, I’m Mira. Listen to my voice, and watch how my face moves when I speak.'
-const defaults=()=>({name:'Mira Ellis',kind:'portrait',mood:0,intensity:72,blink:94,contact:81,turn:30,turntable:false,motion:66,gesture:72,breath:78,asymmetry:32,sensitivity:68,lips:100,delay:0,width:100,age:100,eyes:100,eyeColor:100,hair:100,skin:100,chin:100,shirt:100,mouthWidth:100,lipColor:100,teeth:100,glasses:false,zoom:100,quality:'balanced',hidden:[],colors:{},voice:'Bella',source:'Bella',speed:100,pitch:0,tone:0,energy:100,precision:'compact',steps:3,acceleration:'auto',accent:'en-us',trackStrength:100,cal:null,personality:'Warm, observant and curious. Use short, conversational replies.',styles:[],ratio:'landscape',resolution:720,subtitle:false,backdrop:'#687593',memory:false,pronounce:''})
+const defaults=()=>({name:'Mira Ellis',kind:'portrait',mood:0,intensity:72,blink:94,contact:81,turn:30,turntable:false,motion:66,gesture:72,breath:78,asymmetry:32,sensitivity:68,lips:100,delay:0,width:100,age:100,eyes:100,eyeColor:100,hair:100,skin:100,chin:100,shirt:100,mouthWidth:100,lipColor:100,teeth:100,glasses:false,zoom:100,quality:'balanced',hidden:[],colors:{},voice:'Bella',source:'auto',routeVersion:2,speed:100,pitch:0,tone:0,energy:100,precision:'compact',steps:3,acceleration:'auto',accent:'en-us',trackStrength:100,cal:null,personality:'Warm, observant and curious. Use short, conversational replies.',styles:[],ratio:'landscape',resolution:720,subtitle:false,backdrop:'#687593',memory:false,pronounce:''})
 let S=defaults(),id=uid(),asset,actor,info,custom=[],thumbs=[],section='Avatar',sub='Expression',voicePage='Voices',performPage='Camera',busy=false,job,tm,wasSaved=false,updating=false,cut=0,prev=0,hold=0
 let sourceAudio=null,playback,ctx,buffer,driver,when=0,pos=0,micDriver=null,live=null,cam,rec,camMode='',audioFileName,stream,video,faceFrame,rendering=false,thumbTask=0,stages=[],chat=[],profileFiles=[],api={url:'https://api.deepseek.com/chat/completions',model:'deepseek-chat',key:''}
 const manual={x:0,y:0}
+let streaming=null,takeReady=false,bypass=false,streamSlow=false
+const readers=()=>V.presets.filter(v=>v.kind==='kitten')
+const validReader=k=>k==='auto'||readers().some(v=>v.id===k)
+function profileWithOptions(v){
+ const p=V.readProfile(v)
+ if(Number.isFinite(v.referenceHz)&&v.referenceHz>=70&&v.referenceHz<=330)p.referenceHz=v.referenceHz
+ if(validReader(v.reader))p.reader=v.reader
+ return p
+}
+function textReader(){
+ if(!isClone())return S.voice
+ if(validReader(S.source)&&S.source!=='auto')return S.source
+ // Measured medians of the bundled English readers on a fixed test sentence.
+ const hz=S.voice?.referenceHz
+ if(hz)return hz<136?'Bruno':hz<174?'Hugo':hz<202?'Leo':hz<226?'Rosie':'Kiki'
+ return preset()?.gender==='Female'?'Rosie':preset()?.gender==='Male'?'Bruno':'Hugo'
+}
+function sameVoice(a,b){
+ return a===b||!!(a?.embedding&&b?.embedding&&a.name===b.name&&a.embedding.every((x,i)=>x===b.embedding[i]))
+}
+function rememberVoice(){
+ try{
+  const key=typeof S.voice==='string'?S.voice:custom.find(v=>v.id&&sameVoice(v,S.voice))?.id
+  if(key)localStorage.setItem('EchoTwin.lastVoice.v2',JSON.stringify({key,reader:S.source}))
+ }catch{}
+}
+function resumeVoice(){
+ try{
+  const {key,reader}=JSON.parse(localStorage.getItem('EchoTwin.lastVoice.v2')||'{}')
+  const v=custom.find(p=>p.id===key)||V.presets.find(p=>p.id===key)?.id
+  if(!v)return
+  S.voice=v;S.source=validReader(reader)?reader:'auto'
+  if(S.voice!=='Bella')invalidate()
+  identity()
+ }catch{}
+}
+function liveControls(){
+ return '<div class="stack route">'+(isClone()?'<h4>'+I('audio-lines')+' '+esc(voiceName())+'</h4>'+desc('Mic and recordings go straight to this profile. For typed text, '+esc(textReader())+' reads first, then Resonance changes the voice.')+btn('liveVoice','mic','Start live conversion','primary')+desc('Use headphones. Compact · 74 MB on first use.'):desc('Select a clone or Resonance profile above for live microphone conversion. Built-in readers only speak text.'))+'</div>'
+}
+function restoreControls(){
+ $('liveStrip').hidden=true;$('speech').hidden=false
+ for(let el of [$('panel'),Q('header'),Q('nav')])el.inert=false
+ micDriver=null;streaming=null;streamSlow=false;syncAudio();resize();panel(true)
+}
+function endConversion(){
+ if(!streaming)return
+ streaming.cancel();restoreControls()
+}
+async function startConversion(){
+ if(!isClone())throw Error('Select a voice profile first.')
+ if(streaming||busy)return
+ const context=ac(),name=voiceName()
+ stop();endMic()
+ const session=await task('Opening live conversion…',o=>startStream({
+  ...o,V,ctx:context,profile:S.voice,acceleration:S.acceleration,monitor:true,getMic:()=>media('microphone'),
+  onError:e=>{restoreControls();fail(e)},
+  onDone:b=>{
+   restoreControls();invalidate();takeReady=true;bypass=false;sourceAudio=b;audioFileName='Live take · '+name;setAudio(b);notify('Converted take ready. Press Play or download WAV.')
+  },
+  onStats:m=>{
+   if(m.overload)$('streamNote').textContent='Conversion fell behind. Keeping the captured speech and finishing the queue.'
+   if(m.count){
+    if(m.count>=4&&m.rtf>1&&!streamSlow){
+     streamSlow=true;resize()
+     $('streamNote').textContent='Preview reduced to help audio keep up. Stop & keep finishes queued speech.'
+    }
+    $('levelIn').value=Math.min(1,m.input*7)
+    $('levelOut').value=Math.min(1,m.output*7)
+    $('streamRate').textContent=m.provider+' · '+m.steps+' step'+(m.steps===1?'':'s')+' · '+(m.rtf*160).toFixed(0)+' ms / 160 ms · '+m.latency.toFixed(1)+' s queued'
+   }
+   if(m.finishing){$('keepLive').disabled=true;$('keepLive').textContent='Finishing…'}
+  }
+ }))
+ if(!session)return
+ streaming=session;micDriver=liveAnalyzer(session.meter);resize()
+ $('speech').hidden=true;$('liveStrip').hidden=false
+ $('liveName').textContent=name
+ $('streamRate').textContent=session.provider+' · Listening'
+ $('streamNote').textContent='Only converted audio is played. Use headphones to prevent feedback.'
+ $('levelOut').value=$('levelIn').value=0
+ $('keepLive').disabled=false;$('keepLive').textContent='Stop & keep'
+ $('hearLive').checked=true
+ for(let el of [$('panel'),Q('header'),Q('nav')])el.inert=true
+ syncAudio()
+}
+$('keepLive').onclick=()=>streaming?.stop()
+$('dropLive').onclick=endConversion
+$('hearLive').onchange=e=>streaming?.listen(e.target.checked)
+$('original').onclick=()=>{
+ if(!sourceAudio||takeReady)return
+ bypass=!bypass;invalidate()
+ if(bypass)setAudio(sourceAudio)
+ else $('say').click()
+}
+
 function notify(msg,ms=3600){const t=$('toast');t.hidden=false;t.textContent=msg;clearTimeout(tm);tm=setTimeout(()=>t.hidden=true,ms)}
 function fail(e){if(e?.name==='AbortError')return notify('Cancelled');console.warn(e);let m=e.message||String(e);if($('modal').open){let x=$('dialogError')||document.createElement('p');x.id='dialogError';x.style='margin-top:12px;color:#ac3c52';x.textContent=m;$('modal').append(x)}else notify(m.slice(0,460),7200)}
 window.addEventListener('unhandledrejection',e=>fail(e.reason))
@@ -53,7 +150,7 @@ for(let [x,y,z,h,c] of [[-2,4,3,1.88,0xfff5e8],[2,1.7,-2,2.21,0xe8eaff],[1,1,3,.
 const teeth=blob('teeth')
 function resize(){
  if(rendering)return
- const w=stage.clientWidth,h=stage.clientHeight,scale=Math.min(window.devicePixelRatio||1,1.75,({lite:780,balanced:1280,cinema:2048})[S.quality]/Math.max(w,h))
+ const w=stage.clientWidth,h=stage.clientHeight,scale=Math.min(window.devicePixelRatio||1,1.75,(streamSlow?460:streaming?760:({lite:780,balanced:1280,cinema:2048})[S.quality])/Math.max(w,h))
  if(w&&h)renderer.setSize(Math.round(w*scale),Math.round(h*scale),false)
 }
 function draw(t,p,closeup=false){
@@ -110,7 +207,7 @@ let fence=null,last=0
 screen.addEventListener('webglcontextlost',()=>{fence=null})
 function frame(ms,once=false){
  if(!once)requestAnimationFrame(frame)
- if(!actor||rendering||(!once&&!playback&&(busy||$('modal').open||document.hidden))||(!once&&ms-last<1000/(S.quality==='lite'?23:S.quality==='cinema'?55:32)-1))return
+ if(!actor||rendering||(!once&&!playback&&(busy||$('modal').open||document.hidden))||(!once&&ms-last<1000/(streamSlow?12:streaming?22:S.quality==='lite'?23:S.quality==='cinema'?55:32)-1))return
  if(fence){
   if(!once&&gl.clientWaitSync(fence,0,0)===gl.TIMEOUT_EXPIRED)return
   gl.deleteSync(fence);fence=null
@@ -168,12 +265,14 @@ function wave(){
  $('clock').textContent=fmt(at)+' / '+fmt(buffer.duration)
 }
 function syncAudio(){
- $('say').innerHTML=playback?I('pause')+'Pause':I('play')+(pos?'Resume':sourceAudio?'Play':'Speak')
+ $('say').innerHTML=playback?I('pause')+'Pause':I('play')+(pos?'Resume':sourceAudio?(!buffer&&isClone()&&!bypass&&!takeReady?'Convert & play':'Play'):'Speak')
  $('counter').hidden=!!buffer;$('counter').textContent=$('line').value.length+' / 3,000'
  $('wav').hidden=$('transport').hidden=!buffer;$('halt').hidden=!playback&&!pos
  $('line').hidden=!!sourceAudio;$('audioLine').hidden=!sourceAudio
- $('audioFile').textContent=audioFileName||'Recording'
- $('state').textContent=playback?'Speaking':cam?'Tracking':micDriver?'Listening':pos?'Paused':'Preview'
+ $('original').hidden=!sourceAudio||takeReady||!isClone()
+ $('original').textContent=bypass?'Use clone':'Original'
+ $('audioFile').textContent=(takeReady?'':sourceAudio&&isClone()&&!bypass?voiceName()+' · ':'Original · ')+(audioFileName||'Recording')
+ $('state').textContent=streaming?'Converting live':playback?'Speaking':cam?'Tracking':micDriver?'Listening':pos?'Paused':'Preview'
  wave()
 }
 function stop(pause=false){pos=pause?clock():0;hold=pause;if(playback){playback.onended=null;playback.stop();playback.disconnect();playback=null}syncAudio()}
@@ -187,17 +286,17 @@ function play(){
 }
 $('wave').onclick=e=>{let was=!!playback;stop();pos=cap(e.offsetX/$('wave').clientWidth)*buffer.duration;hold=true;if(was)play();syncAudio()}
 $('line').oninput=()=>{invalidate();dirty()}
-function useText(text){sourceAudio=null;audioFileName='';if(text!==undefined)$('line').value=text;invalidate()}
+function useText(text){takeReady=bypass=false;sourceAudio=null;audioFileName='';if(text!==undefined)$('line').value=text;invalidate()}
 $('textMode').onclick=()=>useText()
 async function useAudio(file,convert=false){
  if(file.size>160e6)throw Error('Choose an audio file under 160 MB.')
  let b;try{b=await ac().decodeAudioData(await file.arrayBuffer())}catch{throw Error('Unable to read this audio. Try WAV, MP3 or WebM.')}
  if(b.duration>600)throw Error('Choose up to 10 minutes of audio.')
- sourceAudio=b;audioFileName=file.name;invalidate()
- if(convert){await prepare(true);if(buffer)play()}else{setAudio(sourceAudio);notify('Original audio ready. Choose Voice → Clone to change the speaker.')}
+ takeReady=bypass=false;sourceAudio=b;audioFileName=file.name;invalidate()
+ if(convert||isClone()){await prepare(true);if(buffer)play()}else{setAudio(sourceAudio);notify('Original audio ready. Select a clone to change the speaker.')}
 }
 $('audio').onclick=async()=>{let f=await choose('audio/*,.wav,.mp3,.m4a,.flac,.webm');if(f)await useAudio(f)}
-function voiceOptions(o){return {...o,profile:S.voice,precision:S.precision,source:S.source,steps:S.steps,acceleration:S.acceleration,accent:S.accent,pitch:S.pitch,speed:S.speed*.01}}
+function voiceOptions(o){return {...o,profile:S.voice,precision:S.precision,source:textReader(),steps:S.steps,acceleration:S.acceleration,accent:S.accent,pitch:S.pitch,speed:S.speed*.01}}
 async function processAudio(b){
  if(!S.tone&&S.energy===100)return b
  let o=new OfflineAudioContext(b.numberOfChannels,b.length,b.sampleRate),a=o.createBufferSource(),filter=o.createBiquadFilter(),gain=o.createGain()
@@ -205,13 +304,16 @@ async function processAudio(b){
  a.connect(filter).connect(gain).connect(o.destination);a.start();let out=await o.startRendering();out.phonemes=b.phonemes;return out
 }
 async function prepare(convert=false){
+ if(takeReady&&convert)throw Error('This live take is already converted. Load a fresh recording.')
+ if(convert){bypass=false;invalidate()}
  if(buffer&&!convert)return buffer
  if(busy)return
  let done=await task('Rendering speech…',async o=>{
  let b;const text=$('line').value.trim()
  if(sourceAudio){
   if(convert&&!isClone())throw Error('Choose a Resonance Live voice or a cloned profile first.')
-  b=convert?await V.convert(sourceAudio,voiceOptions(o)):sourceAudio
+  const route=!takeReady&&!bypass&&isClone()
+  b=route?await V.convert(sourceAudio,voiceOptions(o)):sourceAudio
  }else{
   if(!text)throw Error('Enter a line of dialogue first.')
   let lines=[],m=S.mood
@@ -225,7 +327,12 @@ async function prepare(convert=false){
   if(!lines.length||lines.length>48)throw Error('Add dialogue and use up to 48 expression changes.')
   let clips=[],n=0;stages=[]
   for(const line of lines){
-   const clip=await V.speak(line.text,voiceOptions(o));clips.push(clip);n+=clip.length
+   const opt=voiceOptions(o)
+   if(isClone()){
+    const name=voiceName()
+    opt.progress=m=>o.progress(name+' · '+(m.startsWith('Synthesizing')?'Preparing text rhythm with '+textReader():m))
+   }
+   const clip=await V.speak(line.text,opt);clips.push(clip);n+=clip.length
   }
   if(clips.length===1){b=clips[0];if(lines[0].mood!==S.mood)stages=[{start:0,mood:lines[0].mood}]}
   else{
@@ -235,7 +342,7 @@ async function prepare(convert=false){
  }
  o.signal.throwIfAborted();return processAudio(b)
  })
- if(done){setAudio(done);if(convert)audioFileName='Converted · '+voiceName();syncAudio()}return done
+ if(done){setAudio(done);syncAudio()}return done
 }
 $('say').onclick=async()=>{if(playback)return stop(true);ac();if(await prepare())play()}
 $('halt').onclick=()=>stop()
@@ -262,28 +369,33 @@ function avatarPanel(){
  return top+sec(body)+sec(between(row(I('scan-face'),head('Face calibration')),btn('calibrate','',S.cal?'Recalibrate':'Calibrate','light sm')),desc(S.cal?'Personalized tracking and speech motion are active.':'Map your expressions with your webcam.'),S.cal?btn('uncalibrate','rotate-ccw','Remove calibration','sm'):'')
 }
 function optionVoices(){
- let tags=custom.map((p,i)=>['custom'+i,p.name]);if(typeof S.voice==='object'&&!tags.some((v,i)=>custom[i].name===S.voice.name))tags.unshift(['current',S.voice.name])
- let out=tags.length?'<optgroup label="My voices">'+opts(tags,typeof S.voice==='object'?tags.find(v=>v[1]===S.voice.name)?.[0]:null)+'</optgroup>':''
+ const active=custom.findIndex(v=>sameVoice(S.voice,v))
+ let tags=custom.map((p,i)=>['custom'+i,p.name+(custom.some((o,j)=>j!==i&&o.name===p.name)?' · '+(i+1):'')])
+ if(typeof S.voice==='object'&&active===-1)tags.unshift(['current',S.voice.name+' · this twin'])
+ let out=tags.length?'<optgroup label="My voice profiles">'+opts(tags,active<0?'current':'custom'+active)+'</optgroup>':''
  for(const [k,n] of [['kitten','Offline · KittenTTS'],['resonance','Resonance Live · English']])out+='<optgroup label="'+n+'">'+opts(V.presets.filter(p=>p.kind===k).map(p=>[p.id,p.name+(p.kind==='kitten'?' · '+p.gender:'')]),S.voice)+'</optgroup>'
  return out
 }
-function speakerSelector(){return '<div class="stack"><label><span>Active voice</span><select id="voiceSelect">'+optionVoices()+'</select></label>'+desc(isClone()?'Resonance Live · '+(S.precision==='compact'?'74 MB Compact':'184 MB Studio')+' on first use. Existing profiles work without the speaker encoder.':'KittenTTS · Runs offline with the included English voices.')+'</div>'}
+function speakerSelector(){return '<div class="stack"><label><span>Output voice</span><select id="voiceSelect">'+optionVoices()+'</select></label>'+desc(isClone()?'Resonance Live · '+(S.precision==='compact'?'74 MB Compact':'184 MB Studio')+' on first use. Existing profiles work without the speaker encoder.':'KittenTTS · Runs offline with the included English voices.')+'</div>'}
 function voicePanel(){
- let out=sec(seg('voice',['Voices','Clone','Tuning'],voicePage),speakerSelector())
- if(voicePage==='Voices')return out+sec(btn('newVoice','mic','Clone a voice','primary'),btn('importVoice','upload','Import Resonance .fast.json'),isClone()?btn('backupVoice','download','Export voice profile'):'',head('Quick selection'),'<div class="tilegrid" style="grid-template-columns:1fr 1fr">'+V.presets.slice(0,8).map(v=>'<button data-v="'+v.id+'" class="'+(S.voice===v.id?'light':'')+'">'+I('audio-lines')+v.name+'</button>').join('')+'</div>',desc('Pick a voice and press Speak to hear the current script.'))+sec(head('My voice profiles'),custom.length?custom.map((p,i)=>'<div class="row">'+btn('cv'+i,'audio-lines','<span class="cut">'+esc(p.name)+'</span>','grow')+btn('rv'+i,'trash-2','','icon quiet')+'</div>').join(''):desc('New and imported voices appear here.'))
+ let out=sec(seg('voice',['Voices','Clone','Tuning'],voicePage),speakerSelector(),liveControls())
+ if(voicePage==='Voices')return out+
+ sec(btn('newVoice','mic','Clone a voice','primary'),btn('importVoice','upload','Import Resonance .fast.json'),isClone()?btn('backupVoice','download','Export voice profile'):'')+
+ sec(head('My voice profiles'),custom.length?custom.map((p,i)=>'<div class="row">'+btn('cv'+i,sameVoice(p,S.voice)?'check':'audio-lines','<span class="cut">'+esc(p.name)+'</span>',sameVoice(p,S.voice)?'light grow':'grow')+btn('rv'+i,'trash-2','','icon quiet')+'</div>').join(''):desc('New and imported voices appear here.'))+
+ sec(head('Built-in text voices'),'<div class="tilegrid" style="grid-template-columns:1fr 1fr">'+readers().map(v=>'<button data-v="'+v.id+'" class="'+(S.voice===v.id?'light':'')+'">'+I('audio-lines')+v.name+'</button>').join('')+'</div>',desc('Selecting a built-in voice replaces the current output profile.'))
  if(voicePage==='Clone')return out+sec(head('Reference recordings'),desc('Use one speaker you have permission to clone. Start with 20–45 seconds of clean speech. Your audio stays on this device.'),row(btn('reference','upload','Choose files','grow'),btn('recordRef','mic','Record','grow')),'<p id="refLabel">'+esc(profileFiles.map(f=>f.name).join(', ')||'No reference selected')+'</p>',
- '<input id="refName" type="text" maxlength="64" placeholder="Voice name" value="'+esc(S.name)+'">',
+ '<input id="refName" type="text" maxlength="64" placeholder="Name this voice">',
  '<label><span>Profile method</span><select id="analysis">'+opts([['quick','Quick · up to 8 seconds'],['detailed','Detailed · 3 passages'],['thorough','Thorough · 6 passages'],['train','Train · Voice adapter']],'detailed')+'</select></label>',
  desc('First profile downloads a 387 MB encoder. Training uses WebGPU or a slower CPU fallback and needs 30 seconds of clean speech. For best coverage use 5–10 minutes. It fits an adapter on the shared model.'),
  '<label class="row"><input id="permission" type="checkbox">I have permission to use this voice.</label>',btn('train','audio-lines','Create & use voice','primary'),
  btn('importVoice','upload','Import .fast.json instead'))+sec(head('Voice changer'),desc('Select a Resonance voice, then record or upload speech below the preview. Convert it here to preserve your delivery.'),btn('convert','refresh-cw','Convert loaded audio'),btn('models','hard-drive','Manage model files'))
  return out+sec(head('Delivery'),range('Speed','speed',70,140),range('Pitch','pitch',-6,6,' st'),range('Tone','tone',-8,8,' dB'),range('Energy','energy',45,140),sel('English pronunciation','accent',[['en-us','United States'],['en-gb','United Kingdom']]),'<label><span>Pronunciation · original=replacement</span><textarea rows="2" data-setting="pronounce" placeholder="EchoTwin=Echo Twin">'+esc(S.pronounce)+'</textarea></label>')+
- sec(head('Resonance Live'),sel('Base reading voice','source',V.presets.slice(0,8).map(v=>v.id)),sel('Conversion model','precision',[['compact','Compact · 74 MB'],['studio','Studio · 184 MB']]),range('Flow steps','steps',1,8,''),
+ sec(head('Resonance Live'),isClone()?sel('Text reader · before conversion','source',[['auto','Auto · '+(S.source==='auto'?textReader():'match reference')],...readers().map(v=>v.id)]):'',sel('Conversion model','precision',[['compact','Compact · 74 MB'],['studio','Studio · 184 MB']]),range('Flow steps','steps',1,8,''),
  sel('Acceleration','acceleration',[['auto','Automatic'],['gpu','Prefer WebGPU'],['cpu','CPU · WASM']]),S.voice?.adapter?'<label class="range">Training strength<input type="range" id="strength" min="0" max="100" value="'+S.voice.strength+'"></label>':'',btn('models','hard-drive','Manage model files'))+
  sec(head('Saved delivery styles'),btn('style','plus','Save current style'),S.styles.map((v,i)=>row(btn('style'+i,'','<span class="cut">'+esc(v.name)+'</span>','grow'),btn('delStyle'+i,'trash-2','','quiet icon'))).join(''))
 }
-function livePanel(){return sec(seg('perform',['Camera','Conversation'],performPage))+(performPage==='Camera'?sec(head('Live puppet'),desc('Your camera drives the eyes, head and expressions. Play speech to drive the mouth from audio at the same time.'),btn('puppet',cam?'square':'camera',cam?'Stop camera':'Start camera','primary'),btn('calibrate','scan-face',S.cal?'Recalibrate':'Calibrate expressions'),range('Tracking strength','trackStrength',0,150),'<p id="camStatus">'+(cam?'Looking for a face…':'Camera is off')+'</p>')+
- sec(head('Microphone'),desc('Preview live lip movement or record a performance. Voice conversion runs after recording.'),btn('monitor',micDriver?'square':'mic',micDriver?'Stop microphone':'Animate from microphone'),btn('talk','audio-lines','Record & change voice'),speakerSelector(),btn('shutdown','circle-stop','Stop all inputs')):sec(head('AI conversation'),desc('Connect a chat-completions API that accepts browser requests. Only chat text and persona go to your chosen server. The API key stays in this tab.'),'<label><span>Personality</span><textarea rows="3" data-setting="personality">'+esc(S.personality)+'</textarea></label>',check('memory','Save conversation with this twin'),'<input id="apiURL" type="url" placeholder="Endpoint" value="'+esc(api.url)+'"><input id="apiModel" placeholder="Model" value="'+esc(api.model)+'"><input id="apiKey" type="password" autocomplete="off" placeholder="API key if required" value="'+esc(api.key)+'"><div class="log" id="log">'+chat.map(m=>'<p><strong>'+esc(m.role==='user'?'You':S.name)+'</strong><br>'+esc(m.content)+'</p>').join('')+'</div><textarea id="question" rows="2" placeholder="Talk to your character…"></textarea>',btn('send','send','Send & speak','primary'),btn('clearChat','trash-2','Clear conversation')))}
+function livePanel(){return sec(seg('perform',['Camera','Conversation'],performPage))+(performPage==='Camera'?sec(head('Microphone'),speakerSelector(),liveControls(),desc('Animate only moves the lips. Record & change converts a complete take after you finish.'),btn('monitor',micDriver?'square':'mic',micDriver?'Stop microphone':'Animate from microphone'),btn('talk','audio-lines','Record & change voice'),btn('shutdown','circle-stop','Stop all inputs'))+
+ sec(head('Live puppet'),desc('Your camera drives the eyes, head and expressions. Play speech to drive the mouth from audio at the same time.'),btn('puppet',cam?'square':'camera',cam?'Stop camera':'Start camera','primary'),btn('calibrate','scan-face',S.cal?'Recalibrate':'Calibrate expressions'),range('Tracking strength','trackStrength',0,150),'<p id="camStatus">'+(cam?'Looking for a face…':'Camera is off')+'</p>'):sec(head('AI conversation'),desc('Connect a chat-completions API that accepts browser requests. Only chat text and persona go to your chosen server. The API key stays in this tab.'),'<label><span>Personality</span><textarea rows="3" data-setting="personality">'+esc(S.personality)+'</textarea></label>',check('memory','Save conversation with this twin'),'<input id="apiURL" type="url" placeholder="Endpoint" value="'+esc(api.url)+'"><input id="apiModel" placeholder="Model" value="'+esc(api.model)+'"><input id="apiKey" type="password" autocomplete="off" placeholder="API key if required" value="'+esc(api.key)+'"><div class="log" id="log">'+chat.map(m=>'<p><strong>'+esc(m.role==='user'?'You':S.name)+'</strong><br>'+esc(m.content)+'</p>').join('')+'</div><textarea id="question" rows="2" placeholder="Talk to your character…"></textarea>',btn('send','send','Send & speak','primary'),btn('clearChat','trash-2','Clear conversation')))}
 function videoPanel(){return sec(head('Direct your script'),desc('Type below the preview. Insert an expression before a line to change the performance. Each cue starts a new speech segment.'),'<div class="tags">'+moods.map(m=>'<button class="sm" data-cue="'+m+'">'+m+'</button>').join('')+'</div>',btn('demoScript','file-text','Try a directed script'),btn('preview','play','Preview performance'))+sec(head('Video output'),actor?.head?check('turntable','One full turn during speech'):'',sel('Framing','ratio',[['landscape','Landscape · 16∶9'],['square','Square · 1∶1'],['vertical','Portrait · 9∶16']]),sel('Short edge','resolution',[[360,'360p · Draft'],[540,'540p · Small'],[720,'720p · Standard'],[1080,'1080p · High']]),desc('Render frame by frame with embedded sound. Keep this tab visible. Length and resolution affect export time.'),btn('videoExport','film','Render WebM','primary'),btn('audioExport','download','Download WAV'),btn('snapshot','image','Save current frame'))}
 function libraryPanel(){return sec(btn('openTwin','upload','Import .echotwin','primary'),btn('duplicate','copy','Save a new copy'),desc('Each copy keeps the face, active voice, script and settings together on this device.'))+sec(head('Starter characters'),row(...['mira','ellis'].map((k,i)=>'<button class="grow" style="height:62px" data-demo="'+k+'"><img class="thumb" src="data:image/png;base64,'+A[k]+'">'+(i?'Evan':'Mira')+'</button>')))+sec(head('Saved twins'),'<div class="list" id="saves"></div>')}
 function settingsPanel(){return sec(head('Chromebook performance'),sel('Preview quality','quality',[['lite','Performance · 780 px'],['balanced','Balanced · 1280 px'],['cinema','Cinematic · 2048 px']]),desc('Performance lowers the preview resolution and frame rate. Export quality is set separately under Video.'),sel('Voice acceleration','acceleration',[['auto','Automatic'],['gpu','Prefer WebGPU'],['cpu','CPU · WASM']]),btn('free','cpu','Release idle models'))+sec(head('Offline files'),desc('Face tracking, two starter characters and eight English voices are included. Additional Resonance models download once and stay in browser storage when available.'),btn('models','hard-drive','Manage model files'),btn('credits','book-open','Credits & licenses'))+sec(head('Your data'),desc('Local storage belongs to this browser. Moving the app or clearing site data can affect saved profiles. Export your important twins and keep the files private.'),btn('privacy','circle-question-mark','How to use EchoTwin'))}
@@ -303,7 +415,7 @@ function clean(raw){
  const settings=defaults()
  for(let k of Object.keys(settings)){
   let v=raw[k];if(v==null)continue
-  if(k==='voice'){if(typeof v==='object')settings[k]=V.readProfile(v);else if(V.presets.some(x=>x.id===v))settings[k]=v;continue}
+  if(k==='voice'){if(typeof v==='object')settings[k]=profileWithOptions(v);else if(V.presets.some(x=>x.id===v))settings[k]=v;else throw Error('The selected voice is missing. Import its .fast.json profile first.');continue}
   if(k==='cal'){if(v.bias&&v.gain)settings[k]=v;continue}
   if(k==='colors'){settings.colors=Object.fromEntries(Object.entries(v).filter(([key,x])=>/^#[0-9a-f]{6}$/i.test(x)&&key!=='__proto__'));continue}
   if(typeof settings[k]==='string'&&typeof v==='string')settings[k]=v.slice(0,k==='name'?64:6000)
@@ -311,6 +423,7 @@ function clean(raw){
   if(typeof settings[k]==='boolean')settings[k]=!!v
   if(Array.isArray(settings[k])&&Array.isArray(v))settings[k]=v.slice(0,500)
  }
+ if(!validReader(settings.source)||(!raw.routeVersion&&settings.source==='Bella'))settings.source='auto'
  if(!/^#[0-9a-f]{6}$/i.test(settings.backdrop))settings.backdrop='#687593'
  if(!['lite','balanced','cinema'].includes(settings.quality))settings.quality='balanced'
  if(![360,540,720,1080].includes(settings.resolution))settings.resolution=720
@@ -341,7 +454,7 @@ async function restore(r){
  if(d&&(!Array.isArray(d.points)||d.points.length!==478||d.points.some(v=>![v.x,v.y,v.z].every(Number.isFinite))||!Number.isFinite(d.width)||!Number.isFinite(d.height)))throw Error('Invalid face data.')
  await loadFace(r.asset,next.kind,d,next)
  id=r.id;useText(String(r.line||'').slice(0,3000));sub='Expression';goto('Avatar')
- if(typeof S.voice==='object'&&!custom.some(v=>v.name===S.voice.name))custom.push({...S.voice,id:uid()})
+ if(typeof S.voice==='object'&&!custom.some(v=>sameVoice(v,S.voice)))custom.push({...S.voice,id:uid()})
 }
 async function importTwin(file){
  const f=file||await choose('.echotwin');if(!f)return
@@ -505,7 +618,7 @@ async function reviewPhotos(files=[]){
 async function uploadModel(){let f=await choose('.glb,.vrm');if(f)await task('Reading the face rig…',async()=>{await loadFace(f,'model');notify(info.procedural?'No mouth rig found. Using an estimated jaw and lips.':'Model ready. Edit materials under Look.')},false)}
 async function starter(k){
  await task('Opening character…',async()=>{
- let s=defaults();if(k==='ellis')Object.assign(s,{name:'Evan Brooks',voice:'Jasper',source:'Jasper'})
+ let s=defaults();if(k==='ellis')Object.assign(s,{name:'Evan Brooks',voice:'Jasper'});if(isClone())Object.assign(s,{voice:S.voice,source:S.source,precision:S.precision,steps:S.steps})
  stopInputs();await loadFace(k==='mira'?blob('head','application/x-echotwin-head'):blob(k),'portrait',k==='mira'?null:A.fits[k],s);id=uid();useText(startLine.replace('Mira',k==='ellis'?'Evan':'Mira'));sub='Expression';goto('Avatar')
  },false)
 }
@@ -536,34 +649,47 @@ async function manage(){
  $('clearModels').onclick=async()=>{if(confirm('Remove downloaded models? Your voice and character profiles will remain.')){V.release();await V.clearCache();close();notify('Model cache cleared.')}}
 }
 function activate(v){
- S.voice=v
- if(typeof v==='string'&&preset()?.gender==='Male')S.source='Jasper';else S.source='Bella'
- invalidate();identity();dirty();panel(true)
+ if(!v)throw Error('Voice profile is unavailable.')
+ if(takeReady)useText()
+ bypass=false;S.voice=v
+ S.source=validReader(v.reader)?v.reader:'auto'
+ rememberVoice();invalidate();identity();dirty();panel(true)
 }
 async function addVoice(p){
- let id=uid();p={...V.readProfile(p),id};custom.unshift(p);let message='Voice saved and selected.'
+ let id=uid();p={...profileWithOptions(p),id};custom.unshift(p);let message=p.name+' saved and selected.'
  try{await store('voices','put',p)}catch(e){message='Voice active for this session. Export a backup to keep it.'}
  profileFiles=[];voicePage='Voices';activate(p);notify(message)
 }
 async function importProfile(){
  let f=await choose('.json');if(!f)return
  if(f.size>4e6)throw Error('Choose a Resonance .fast.json profile.')
- await addVoice(JSON.parse(await f.text()))
+ await task('Opening voice profile…',async()=>addVoice(JSON.parse(await f.text())),false)
 }
 async function train(){
  if(!$('permission').checked)throw Error('Confirm permission for this voice first.')
  if(!profileFiles.length)throw Error('Choose one to five files or record a reference.')
- let opts={name:$('refName').value.trim()||S.name,analysis:$('analysis').value,acceleration:S.acceleration}
+ let opts={name:$('refName').value.trim()||profileFiles[0].name.replace(/\.[^.]*$/,'').slice(0,64)||'My voice',analysis:$('analysis').value,acceleration:S.acceleration}
  stopInputs();stop();Tracker.dispose()
- let p=await task('Building a local profile…',o=>V.createProfile(profileFiles,{...opts,...o}))
- if(p)await addVoice(p)
+ await task('Building a local profile…',async o=>{
+  const p=await V.createProfile(profileFiles,{...opts,...o})
+  o.progress('Matching the text reader to the reference…')
+  try{
+   const ref=profileFiles[0]
+   if(ref&&ref.size<65000000){
+    const sample=await new OfflineAudioContext(1,1,16000).decodeAudioData(await ref.arrayBuffer())
+    p.referenceHz=voicePitch(sample)
+   }
+  }catch{}
+  o.signal.throwIfAborted()
+  await addVoice(p)
+ })
 }
 function style(){
  modal('Save delivery style','<input id="styleName" placeholder="Style name" maxlength="36">'+btn('styleApply','save','Add style','primary'))
  $('styleApply').onclick=()=>{let name=$('styleName').value.trim();if(!name)return
  S.styles.push({name,...Object.fromEntries(styleKeys.map(k=>[k,S[k]]))});close();dirty();panel(true)}
 }
-const styleKeys=['speed','pitch','tone','energy','source','steps','accent','precision','pronounce']
+const styleKeys=['speed','pitch','tone','energy','steps','accent','precision','pronounce']
 async function converse(){
  let prompt=$('question').value.trim();if(!prompt)return
  const u=new URL(api.url)
@@ -580,7 +706,7 @@ function endCamera(){
  cam?.getTracks().forEach(t=>t.stop());cam=video=live=null;camMode='';$('cameraMini').hidden=true;$('cameraMini').replaceChildren();Tracker.stopLive();syncAudio()
 }
 function endMic(){stream?.getTracks().forEach(t=>t.stop());stream=micDriver=null;syncAudio()}
-function stopInputs(){endCamera();endMic()}
+function stopInputs(){endConversion();endCamera();endMic()}
 async function media(type){
  if(!navigator.mediaDevices?.getUserMedia)throw Error('Open the downloaded HTML directly in Chrome to use the camera or microphone.')
  try{return await navigator.mediaDevices.getUserMedia(type==='camera'?{video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}}:{audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}})}
@@ -687,7 +813,8 @@ function help(){
  ['Check your 3D head','The face is fitted to landmarks from multiple images. The skull, neck, ears and unseen surfaces are estimates. Long hair, hats and glasses can cause seams. Drag or use the arrows to turn, click Front or the angle to recenter, and use the orbit button to inspect all sides. Adjust turns under Motion. Video can add a full turn over one speech clip.'],
  ['Import 3D characters','Choose 3D model and open a self-contained GLB or VRM. ARKit and VRM facial rigs give the best results. Unrigged meshes use estimated movement. Look lets you recolor parts and hide accessories where materials are separate.'],
  ['Clone or train a voice','Open Voice → Clone. Record or upload one speaker, name the voice and create a profile. Use your own voice or get permission. A quick profile encodes the reference. Training fits a small adapter. Similarity varies. You can also import Resonance Live .fast.json profiles.'],
- ['Convert an audio recording','Choose a Resonance preset or a clone. Record or upload audio under the preview, then use Voice → Clone → Convert loaded audio. Tuning controls quality. Uploads use approximate audio-based lip sync. Generated speech uses sound timings.'],
+ ['Convert speech','Select an output profile under Voice or Perform. Start live conversion sends your mic directly through Compact Resonance in 160 ms blocks. Use headphones. Stop & keep saves the converted take in the player. If it falls behind, record a complete take instead. Uploaded and recorded audio convert automatically when a profile is active. Original lets you compare.'],
+ ['Typed scripts','For typed text, KittenTTS supplies timing and pronunciation. Resonance converts the result to your selected profile. Some delivery from the reader can remain. Under Voice → Tuning you can change the reader. Auto uses the reference pitch when available. Live and uploaded speech bypass the reader.'],
  ['Perform live','Calibrate your expressions first. Choose Perform → Start camera. Your head, eyes, mouth and brows drive the avatar. The microphone can also animate your lips. Chat is optional and requires a compatible endpoint.'],
  ['Save, move and export','Save stores a local copy. Export twin includes the active voice and face. Check the offline option for a clone. On another device open EchoTwin, then Library → Import. The .echotwin file contains private face and voice data. WAV, GLB, source VRM and WebM exports are separate.'],
  ['Run offline','Use Settings → Manage model files to install the cloning and conversion packs. Cloning needs the speaker encoder to create new voices. Conversion runs Compact or Studio. The smaller profile file needs matching models on the next device.'],
@@ -701,8 +828,8 @@ function resetAvatar(){
  reset();portraitThumbs();panel()
 }
 const actions={
- change,builder:()=>reviewPhotos(),photo:uploadPhoto,model:uploadModel,scanner:()=>camera('scan'),calibrate:()=>camera('calibration'),uncalibrate:()=>{S.cal=null;dirty();panel(true)},refine,resetAvatar,rename,
- newVoice:()=>{voicePage='Clone';panel()},importVoice:importProfile,backupVoice:()=>download(new Blob([JSON.stringify(V.resolveProfile(S.voice))],{type:'application/json'}),fnam()+'.fast.json'),
+ liveVoice:startConversion,change,builder:()=>reviewPhotos(),photo:uploadPhoto,model:uploadModel,scanner:()=>camera('scan'),calibrate:()=>camera('calibration'),uncalibrate:()=>{S.cal=null;dirty();panel(true)},refine,resetAvatar,rename,
+ newVoice:()=>{voicePage='Clone';panel()},importVoice:importProfile,backupVoice:()=>download(new Blob([JSON.stringify(typeof S.voice==='object'?profileWithOptions(S.voice):V.resolveProfile(S.voice))],{type:'application/json'}),fnam()+'.fast.json'),
  reference:async()=>{let ff=await choose('audio/*,.mp3,.wav,.m4a,.webm,.flac',true);if(ff?.length){profileFiles=ff;$('refLabel').textContent=ff.map(f=>f.name).join(', ')}},
  recordRef:()=>recordMic('ref'),train,models:manage,convert:async()=>{if(!sourceAudio)throw Error('Use Record or Upload audio below the preview first.');stop();ac();if(await prepare(true))play()},
  style,puppet:()=>cam?(endCamera(),panel(true)):camera('live'),monitor,talk:()=>recordMic('change'),shutdown:()=>{stopInputs();panel(true)},send:converse,clearChat:()=>{chat=[];panel(true);dirty()},
@@ -729,7 +856,7 @@ $('panel').oninput=e=>{
  let t=e.target,{setting:k,part,color}=t.dataset
  if(t.id.startsWith('api')){api[{apiKey:'key',apiURL:'url',apiModel:'model'}[t.id]]=t.value;return}
  if(t.id==='voiceSelect'){let v=t.value;if(v!=='current')activate(v.startsWith('custom')?custom[+v.slice(6)]:v);return}
- if(t.id==='strength'){S.voice.strength=+t.value;invalidate();dirty();return}
+ if(t.id==='strength'){S.voice.strength=+t.value;if(S.voice.id)store('voices','put',S.voice).catch(()=>{});invalidate();dirty();return}
  if(part!=null){let n=info.parts[part];S.hidden=S.hidden.filter(v=>v!==n);if(!t.checked)S.hidden.push(n);dirty()}
  if(color!=null){S.colors[info.parts[color]]=t.value;dirty()}
  if(!k)return
@@ -737,10 +864,19 @@ $('panel').oninput=e=>{
  if(t.type==='range'){
  t.parentElement.querySelector('output').value=t.value+t.dataset.unit;t.style.setProperty('--pct',100*(+t.value-t.min)/(t.max-t.min)+'%')
  }
- if([...styleKeys,'acceleration'].includes(k))invalidate()
+ if(k==='source'){
+  rememberVoice()
+  if(typeof S.voice==='object'){
+   S.voice.reader=S.source
+   const saved=custom.find(p=>sameVoice(p,S.voice))
+   if(saved){saved.reader=S.source;store('voices','put',saved).catch(()=>{})}
+  }
+  panel(true)
+ }
+ if([...styleKeys,'source','acceleration'].includes(k))invalidate()
  if(k==='quality')resize();if(k==='precision')panel(true)
  dirty()
 }
 $('panel').onchange=e=>{if(sub==='Look'&&section==='Avatar'){clearTimeout(thumbTask);thumbTask=setTimeout(()=>{if(!busy){portraitThumbs();if(section==='Avatar')panel(true)}},250)}}
 window.addEventListener('pagehide',()=>{stopInputs();V.release();Tracker.dispose()})
-window.addEventListener('keydown',e=>{if(e.code==='Space'&&e.target===document.body&&!$('modal').open&&!busy){e.preventDefault();$('say').click()}})
+window.addEventListener('keydown',e=>{if(!streaming&&e.code==='Space'&&e.target===document.body&&!$('modal').open&&!busy){e.preventDefault();$('say').click()}})
