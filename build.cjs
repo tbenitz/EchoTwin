@@ -89,6 +89,28 @@ function split(input, dir, isJSON) {
   }
   return sections(dir)
 }
+function runtime(key) {
+  const dir = 'runtime/'+key
+  const paths = fs.readdirSync(dir).filter(n => /^\d+\.js$/.test(n)).sort().map(n=>dir+'/'+n)
+  const text = paths.map(file => {
+    const script = read(file)
+    const start = script.indexOf('etScript.push(') + 'etScript.push('.length
+    return JSON.parse(script.slice(start, script.indexOf(');\n', start)))
+  }).join('')
+  return {paths, text}
+}
+const tracker = runtime('tracker'), voice = runtime('voice')
+const triangles = tracker.text.match(/const triangles=(\[[0-9,]+\]);/)[1]
+let catalog = voice.text
+for (const field of ['worker','wasm','kitten','voiceData']) {
+  const marker = field+':"H4sI'
+  const index = catalog.indexOf(marker)
+  if(index < 0) throw Error('Missing voice resource '+field)
+  const pos = index+field.length+2
+  catalog = catalog.slice(0,pos)+catalog.slice(catalog.indexOf('"',pos))
+}
+const paths = JSON.stringify({voice:voice.paths,tracker:tracker.paths})
+fs.writeFileSync('runtime/catalog.js', catalog+'\n'+read('lazy.js')+'\ninstallRuntimes('+paths+','+triangles+');\n')
 const dataTags = split(JSON.stringify(assets), 'runtime/assets', true)
 let studioTags
 if (Buffer.byteLength(studio) < 2450000) {
@@ -99,8 +121,8 @@ if (Buffer.byteLength(studio) < 2450000) {
   studioTags = split(studio, 'runtime/studio', false)
 }
 html = html.replace('{{assets}}</script>', '</script>\n'+dataTags)
-  .replace('<script>{{tracker}}</script>', sections('runtime/tracker'))
-  .replace('<script>{{voice}}</script>', sections('runtime/voice'))
+  .replace('<script>{{tracker}}</script>', tag('runtime/catalog.js'))
+  .replace('<script>{{voice}}</script>', '')
   .replace('<script>{{app}}</script>', studioTags)
 if (/{{\w+}}/.test(html)) throw new Error('Unresolved template placeholder')
 fs.writeFileSync('index.html',html)
@@ -108,7 +130,8 @@ console.log('Built index.html and runtime assets')
 
 if (process.argv.includes('--offline')) {
   fs.mkdirSync('dist', {recursive:true})
-  const offline = html.replace(/<script src="(runtime\/[^"]+\.js)"><\/script>/g, (_, file) => {
+  const standalone = html.replace(tag('runtime/catalog.js'),sections('runtime/tracker')+sections('runtime/voice'))
+  const offline = standalone.replace(/<script src="(runtime\/[^"]+\.js)"><\/script>/g, (_, file) => {
     const script = read(file).replace(/<\/script/ig, '<\\/script')
     return '<script>'+script+'</script>'
   })

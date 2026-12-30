@@ -27,6 +27,7 @@ async function task(label,fn,cancellable=true){
 }
 function modal(title,html){const d=$('modal');d.innerHTML='<div class="ptitle"><h2>'+esc(title)+'</h2><button class="icon quiet" id="closeDialog" aria-label="Close">'+I('x')+'</button></div><div class="stack">'+html+'</div>';$('closeDialog').onclick=()=>d.close();if(!d.open)d.showModal()}
 function close(){if($('modal').open)$('modal').close()}
+$('modal').addEventListener('close',()=>{if(!$('modal').open)$('modal').replaceChildren()})
 const fnam=()=>S.name.replace(/[^\w .-]/g,'').trim().slice(0,52)||'EchoTwin'
 function dirty(){wasSaved=false;$('status').innerHTML=I('hard-drive')+'On device'}
 function preset(){return V.presets.find(v=>v.id===S.voice)}
@@ -90,6 +91,11 @@ function performancePose(t,at){
  let sound=at!=null?driver?.(at-S.delay/1000):micDriver?.(),m=S.mood,from=prev,x=cap((performance.now()-cut)/360)
  if(at!=null&&stages.length){for(let j=0;j<stages.length;j++){if(stages[j].start>at)break;m=stages[j].mood;from=stages[j-1]?.mood??m;x=cap((at-stages[j].start)*4)}}
  const mview={...manual}
+ if(sweep&&!rendering){
+  let u=cap((performance.now()-sweep.time)/410)
+  mview.x=wrap(manual.x-sweep.delta*(1-u*u*(3-2*u)))
+  if(u>=1)sweep=null
+ }
  if(actor.head&&S.turntable&&at!=null&&buffer?.duration)mview.x+=2*Math.PI*at/buffer.duration
  let p=pose(t,S,sound,rendering?null:live,mview,m,from,x*x*(3-2*x))
  if(actor.head&&sound&&!live&&!S.turntable){
@@ -98,26 +104,40 @@ function performancePose(t,at){
  }
  return p
 }
-let last=0
+// Keep a slow graphics driver from collecting a backlog of preview frames.
+const gl=renderer.getContext()
+let fence=null,last=0
+screen.addEventListener('webglcontextlost',()=>{fence=null})
 function frame(ms,once=false){
  if(!once)requestAnimationFrame(frame)
- if(rendering||(!once&&busy&&!playback&&ms-last<175)||(!once&&ms-last<1000/(S.quality==='lite'?23:S.quality==='cinema'?55:32)-1))return
+ if(!actor||rendering||(!once&&!playback&&(busy||$('modal').open||document.hidden))||(!once&&ms-last<1000/(S.quality==='lite'?23:S.quality==='cinema'?55:32)-1))return
+ if(fence){
+  if(!once&&gl.clientWaitSync(fence,0,0)===gl.TIMEOUT_EXPIRED)return
+  gl.deleteSync(fence);fence=null
+ }
  if(spinning&&actor?.head&&!once&&!busy)viewAngle(manual.x+cap(ms-last,0,96)*.00064,manual.y,true)
  last=ms
  const at=playback||hold?clock():null
  draw(ms*.001,performancePose(ms*.001,at));if(playback)wave()
+ if(!gl.isContextLost()){fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);gl.flush()}
 }
-let drag,spinning=false
+let drag,spinning=false,sweep=null
 const wrap=x=>Math.atan2(Math.sin(x),Math.cos(x))
 function viewAngle(x=0,y=0,spin=false){
- spinning=spin;manual.x=wrap(x);manual.y=cap(y,-.47,.47)
+ sweep=null;spinning=spin;manual.x=wrap(x);manual.y=cap(y,-.47,.47)
  const a=Math.round(manual.x*180/Math.PI)
  $('heading').textContent=a?(a>0?'+':'')+a+'°':'Front'
  $('spin').setAttribute('aria-pressed',String(spin));$('spin').title=spin?'Pause rotation':'Rotate 360°'
 }
-$('turnL').onclick=()=>viewAngle(manual.x-Math.PI/6,manual.y)
-$('turnR').onclick=()=>viewAngle(manual.x+Math.PI/6,manual.y)
-$('heading').onclick=()=>viewAngle()
+function turnBy(delta){
+ const time=performance.now(),u=sweep?cap((time-sweep.time)/410):1
+ const remain=sweep?sweep.delta*(1-u*u*(3-2*u)):0
+ viewAngle(manual.x+delta,manual.y)
+ sweep={time,delta:remain+delta}
+}
+$('turnL').onclick=()=>turnBy(-Math.PI/6)
+$('turnR').onclick=()=>turnBy(Math.PI/6)
+$('heading').onclick=()=>{manual.y=0;turnBy(-manual.x)}
 $('spin').onclick=()=>viewAngle(manual.x,manual.y,!spinning)
 screen.onpointerdown=e=>{viewAngle(manual.x,manual.y);drag=[e.clientX,e.clientY,manual.x,manual.y];screen.setPointerCapture(e.pointerId)}
 screen.onpointermove=e=>{if(!drag)return;const dx=e.clientX-drag[0];viewAngle(actor?.head?drag[2]+dx*5.5/Math.max(350,stage.clientWidth):cap(drag[2]+dx*.003,-.87,.87),drag[3]+(e.clientY-drag[1])*.003)}
@@ -460,6 +480,7 @@ async function reviewPhotos(files=[]){
   const marks=[],labels=['tip of the nose','lowest point of the chin','outer corner of the visible eye']
   modal('Align a side profile',desc('For a full side view with just one eye visible. Mark the three points in order.')+'<h4 id="markNext"></h4><canvas id="profile"></canvas>'+row(btn('cancelMark','','Back'),btn('undoMark','rotate-ccw','Undo'),btn('okMark','check','Use profile','primary grow')))
   const canvas=$('profile'),p=canvas.getContext('2d'),image=await createImageBitmap(e.file)
+  if(!canvas.isConnected){image.close();return}
   canvas.width=e.width;canvas.height=e.height
   function redraw(){
    p.drawImage(image,0,0);let r=9*canvas.width/canvas.clientWidth
