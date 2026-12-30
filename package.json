@@ -1,0 +1,17 @@
+{
+  "name": "echotwin",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "offline": "node build.cjs --offline"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/manrope": "^6.0.0",
+    "delaunator": "^5.1.0",
+    "esbuild": "^0.28.2",
+    "lucide-static": "^1.97.0",
+    "three": "^0.180.0",
+    "webm-muxer": "^5.1.4"
+  }
+}
